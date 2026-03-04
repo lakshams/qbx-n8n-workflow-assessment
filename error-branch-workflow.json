@@ -1,0 +1,56 @@
+{
+  "name": "error-branch-workflow",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        -160,
+        -64
+      ],
+      "id": "6e35a5dd-4cd3-4f47-9038-5c59f6ab9939",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "errorMessage": "your webhook is throwing error"
+      },
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        48,
+        -64
+      ],
+      "id": "2119033c-37dc-4d04-9443-f2f6e77d39f0",
+      "name": "Stop and Error"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Stop and Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "4b36180b-b3a5-4091-afd5-80727cc16131",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "02a8da4243e0a04fb6f3cb1e348036d3538dd7006d9fbf3a36cbb9de0f4afcab"
+  },
+  "id": "9ompyQoK3pUvsMdE",
+  "tags": []
+}

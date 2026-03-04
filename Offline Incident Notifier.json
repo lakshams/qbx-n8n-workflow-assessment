@@ -1,0 +1,733 @@
+{
+  "name": "Offline Incident Notifier (Skeleton)",
+  "nodes": [
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:4010/chat.postMessage",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer slack-test-token"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "channel",
+              "value": "#oncall-alerts"
+            },
+            {
+              "name": "text",
+              "value": "={{ $json.message }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "bb273caa-ccf1-4e09-bd83-cbc87d547a5f",
+      "name": "Slack Notify",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        224,
+        -480
+      ],
+      "retryOnFail": false,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://host.docker.internal:4020/me/sendMail",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer ms-test-token"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "message.subject",
+              "value": "=={{'Incident Alert - ' + $json.incidentId}}"
+            },
+            {
+              "name": "=message.body.contentType",
+              "value": "Text"
+            },
+            {
+              "name": "message.body.content",
+              "value": "=={{$json.message}}"
+            },
+            {
+              "name": "message.toRecipients[0].emailAddress.address",
+              "value": "=={{$json.ownerEmail}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "ac6ab732-e90f-4cbd-af9f-3057fda9356f",
+      "name": "O365 Email",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        224,
+        -208
+      ],
+      "retryOnFail": false,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get all incoming items (n8n standard)\nconst items = $input.all();\n\n// Required fields\nconst requiredFields = [\"incidentId\", \"severity\", \"title\", \"createdAt\"];\n\n// Severity mapping\nconst severityMap = {\n  P1: 1,\n  P2: 2,\n  P3: 3,\n  P4: 4\n};\n\nreturn items.map((item) => {\n  const body = item.json.body;\n\n  // 1) Validate body\n  if (!body || typeof body !== \"object\") {\n    throw new Error(\"Request body is missing\");\n  }\n\n  // 2) Validate required fields\n  const missingFields = requiredFields.filter((f) => !body[f]);\n  if (missingFields.length > 0) {\n    // Join names so you see exactly which are missing\n    const fields = missingFields.join(\", \");\n    throw new Error(`Missing required field(s): ${fields}`);\n  }\n\n  // 3) Validate & map severity\n  const severityLevel = severityMap[body.severity];\n  if (!severityLevel) {\n    throw new Error(`Validation failed: Invalid severity value: ${body.severity}`);\n  }\n\n  // 4) Truncate description to 240 chars (if present)\n  let description = body.description || \"\";\n  if (typeof description === \"string\" && description.length > 240) {\n    description = description.substring(0, 240);\n  }\n\n  // 5) Generate dedupeKey\n  const dedupeKey = `${body.incidentId}-${body.createdAt}`;\n\n  // 6) Build normalized incident object\n  const normalized = {\n    incidentId: body.incidentId,\n    severity: body.severity,\n    severityLevel,\n    title: body.title,\n    description,\n    createdAt: body.createdAt,\n    ownerEmail: body.ownerEmail,\n    sourceSystem: body.sourceSystem,\n    storeId: body.storeId,\n    metadata: body.metadata,\n    dedupeKey\n  };\n\n  // Return in n8n item format\n  return { json: normalized };\n});"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        -352
+      ],
+      "id": "8d03e12f-1820-4f1d-8448-e0608bc28de1",
+      "name": "Normalize Incident"
+    },
+    {
+      "parameters": {
+        "jsCode": "const incident = $json;\n\nconst message = `🚨 Incident Alert\n\nID: ${incident.incidentId}\nSeverity: ${incident.severity}\nTitle: ${incident.title}\n\nDescription:\n${incident.description}\n\nCreated At: ${incident.createdAt}`;\n\n// initialize retry counter\nconst retryCount = 1;\n\nreturn [\n  {\n    json: {\n      ...incident,\n      message,\n      retryCount\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -224,
+        -352
+      ],
+      "id": "f2401b0a-796a-4213-933f-e348d722e388",
+      "name": "Format Message"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $json;\n\n// persistent workflow storage\nconst store = $getWorkflowStaticData('global');\n\nif (!store.processedIncidents) {\n  store.processedIncidents = {};\n}\n\nconst key = data.dedupeKey;\n\n// if duplicate, stop workflow\nif (store.processedIncidents[key]) {\n  console.log(`Duplicate detected: ${key}`);\n  return [];   // stops downstream nodes\n}\n\n// store new key\nstore.processedIncidents[key] = true;\n\nreturn [{ json: data }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        -352
+      ],
+      "id": "508899b4-10f2-49e2-9d29-d76eceaef354",
+      "name": "Dedupe Code"
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "incident",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "57f725ad-5a8c-430f-b50d-2af740f0c62f",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -672,
+        -352
+      ],
+      "webhookId": "4f5aef31-4dfc-456e-b63c-941aa45ff2b1"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "1b276c53-0bfb-450d-b9c5-e6d7e8bb2aef",
+              "leftValue": "={{ $json.error.status }}",
+              "rightValue": 429,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "b2b03184-4605-4f43-a8b4-f25397175de4",
+              "leftValue": "={{ $json.error.status }}",
+              "rightValue": 500,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        400,
+        -608
+      ],
+      "id": "bf9c8500-d70a-4977-a045-caf26e7eeccb",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        -496
+      ],
+      "id": "0d5d23c6-1aff-493d-9653-8fe67f685dc0",
+      "name": "Wait",
+      "webhookId": "69627b31-e61f-4d93-8fdc-ed6aa330b5db"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "c95dc54e-18f1-49f5-80a0-712f5a9ea173",
+              "leftValue": "={{$json.retryCount}}",
+              "rightValue": 5,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        672,
+        -640
+      ],
+      "id": "ef9798d1-2d38-4a90-b6d6-3353c08ae69a",
+      "name": "If2"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {\n  ...$json,\n  retryCount: ($json.retryCount || 0) + 1\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        -560
+      ],
+      "id": "01f01080-a2a9-4c63-963c-a2fbb70a2d8c",
+      "name": "Increment Counter"
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1216,
+        -112
+      ],
+      "id": "9c779579-1881-4881-bc04-2732161acda0",
+      "name": "Wait1",
+      "webhookId": "69627b31-e61f-4d93-8fdc-ed6aa330b5db"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "c95dc54e-18f1-49f5-80a0-712f5a9ea173",
+              "leftValue": "={{$json.retryCount}}",
+              "rightValue": 5,
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        768,
+        -256
+      ],
+      "id": "f9af8ab5-dfb6-4bd0-840c-f58e9a24d60b",
+      "name": "If3"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {\n  ...$json,\n  retryCount: ($json.retryCount || 0) + 1\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        992,
+        -176
+      ],
+      "id": "2dbefe88-aebd-4db9-9827-0ec1ace962ac",
+      "name": "Increment Counter1"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "1b276c53-0bfb-450d-b9c5-e6d7e8bb2aef",
+              "leftValue": "={{ $json.error.status }}",
+              "rightValue": 429,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "b2b03184-4605-4f43-a8b4-f25397175de4",
+              "leftValue": "={{ $json.error.status }}",
+              "rightValue": 500,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "or"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        496,
+        -272
+      ],
+      "id": "8679882b-0bc0-4526-b2e0-2d6e8fed8c9c",
+      "name": "If1"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {\n  incidentId: $json.incidentId,\n  dedupeKey: $json.dedupeKey,\n  retryCount: $json.retryCount,\n  failedService: \"slack\",\n  failedAt: new Date().toISOString(),\n  message: $json.message\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        864,
+        -800
+      ],
+      "id": "051ca078-dbf1-4a0c-be78-2409bce11919",
+      "name": "Build Failure Record"
+    },
+    {
+      "parameters": {
+        "operation": "toJson",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1072,
+        -800
+      ],
+      "id": "ab031d8b-e730-41be-9409-cddae21509ef",
+      "name": "Convert to File"
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "/home/node/.n8n/incident-failures.json",
+        "options": {
+          "append": true
+        }
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        1264,
+        -800
+      ],
+      "id": "829467ce-3d72-4cb3-9b6e-fb231eda6560",
+      "name": "Write Files from Disk"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return {\n  incidentId: $json.incidentId,\n  dedupeKey: $json.dedupeKey,\n  retryCount: $json.retryCount,\n  failedService: \"slack\",\n  failedAt: new Date().toISOString(),\n  message: $json.message\n};"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        -304
+      ],
+      "id": "31768b55-0a4f-4e9d-91ff-6ed2a0d7c075",
+      "name": "Build Failure Record1"
+    },
+    {
+      "parameters": {
+        "operation": "toJson",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        1360,
+        -304
+      ],
+      "id": "62a25026-d75b-4181-a478-5bc358182e58",
+      "name": "Convert to File1"
+    },
+    {
+      "parameters": {
+        "operation": "write",
+        "fileName": "/home/node/.n8n/incident-failures.json",
+        "options": {
+          "append": true
+        }
+      },
+      "type": "n8n-nodes-base.readWriteFile",
+      "typeVersion": 1.1,
+      "position": [
+        1552,
+        -304
+      ],
+      "id": "24e20d8c-dddb-4c4d-a25c-afd89acd8c8f",
+      "name": "Write Files from Disk1"
+    }
+  ],
+  "pinData": {
+    "Webhook": [
+      {
+        "json": {
+          "headers": {
+            "host": "localhost:5678",
+            "user-agent": "curl/8.12.1",
+            "accept": "*/*",
+            "content-type": "application/json",
+            "content-length": "433"
+          },
+          "params": {},
+          "query": {},
+          "body": {
+            "incidentId": "INC-10002",
+            "severity": "P1",
+            "sourceSystem": "Monitoring",
+            "title": "Checkout failures in region",
+            "description": "Spike in 5xx responses for checkout. Impacting conversion. Suspect dependency outage.",
+            "createdAt": "2026-03-25T18:05:00Z",
+            "storeId": "S-0010",
+            "ownerEmail": "checkout-oncall@example.com",
+            "metadata": {
+              "correlationId": "corr-10002",
+              "tags": [
+                "checkout",
+                "errors"
+              ]
+            }
+          },
+          "webhookUrl": "http://localhost:5678/webhook-test/incident",
+          "executionMode": "production"
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Normalize Incident": {
+      "main": [
+        [
+          {
+            "node": "Format Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Message": {
+      "main": [
+        [
+          {
+            "node": "Dedupe Code",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedupe Code": {
+      "main": [
+        [
+          {
+            "node": "Slack Notify",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "O365 Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Incident",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Notify": {
+      "main": [
+        [],
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "O365 Email": {
+      "main": [
+        [],
+        [
+          {
+            "node": "If1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "If2",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Wait": {
+      "main": [
+        [
+          {
+            "node": "Slack Notify",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If2": {
+      "main": [
+        [
+          {
+            "node": "Increment Counter",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Increment Counter": {
+      "main": [
+        [
+          {
+            "node": "Wait",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If3": {
+      "main": [
+        [
+          {
+            "node": "Increment Counter1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Failure Record1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Increment Counter1": {
+      "main": [
+        [
+          {
+            "node": "Wait1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait1": {
+      "main": [
+        [
+          {
+            "node": "O365 Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If1": {
+      "main": [
+        [
+          {
+            "node": "If3",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Failure Record": {
+      "main": [
+        [
+          {
+            "node": "Convert to File",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to File": {
+      "main": [
+        [
+          {
+            "node": "Write Files from Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Files from Disk": {
+      "main": [
+        []
+      ]
+    },
+    "Build Failure Record1": {
+      "main": [
+        [
+          {
+            "node": "Convert to File1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert to File1": {
+      "main": [
+        [
+          {
+            "node": "Write Files from Disk1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false,
+    "timeSavedMode": "fixed",
+    "errorWorkflow": "9ompyQoK3pUvsMdE",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "85cf808a-2dfd-45f4-8325-fa6e11836e88",
+  "meta": {
+    "instanceId": "02a8da4243e0a04fb6f3cb1e348036d3538dd7006d9fbf3a36cbb9de0f4afcab"
+  },
+  "id": "oLwqjCBEZ6PqGsBT",
+  "tags": []
+}
